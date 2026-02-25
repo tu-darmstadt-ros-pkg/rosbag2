@@ -13,8 +13,10 @@
 # limitations under the License.
 
 from argparse import FileType
+import os
 import signal
 import threading
+import xml.etree.ElementTree as ET
 
 from rclpy.qos import InvalidQoSProfileException
 from ros2bag.api import add_standard_multi_reader_args
@@ -40,6 +42,66 @@ def positive_float(arg: str) -> float:
     if value <= 0:
         raise ValueError(f'Value {value} is less than or equal to zero.')
     return value
+
+
+def _check_zenoh_endpoints():
+    uri = os.environ.get('ZENOH_ROUTER_CONFIG_URI', '')
+    if not uri:
+        return []
+    path = uri.removeprefix('file://')
+    if not os.path.isfile(path):
+        return []
+    try:
+        with open(path) as f:
+            config = yaml.safe_load(f)
+        if not isinstance(config, dict):
+            return []
+        endpoints = config.get('connect', {}).get('endpoints', [])
+        return endpoints if endpoints else []
+    except Exception:
+        return []
+
+
+_LOCALHOST_ADDRS = {'127.0.0.1', '::1', 'localhost'}
+
+
+def _check_cyclone_peers():
+    uri = os.environ.get('CYCLONEDDS_URI', '')
+    if not uri:
+        return []
+    path = uri.removeprefix('file://')
+    if not os.path.isfile(path):
+        return []
+    try:
+        with open(path) as f:
+            raw = f.read()
+        # Strip any content before <?xml / <CycloneDDS, the file may have a
+        # leading comment that makes ElementTree reject the declaration.
+        for marker in ('<?xml', '<CycloneDDS'):
+            idx = raw.find(marker)
+            if idx > 0:
+                raw = raw[idx:]
+                break
+        root = ET.fromstring(raw)
+        peers = []
+        for peer in root.iter():
+            if peer.tag.split('}')[-1] == 'Peer':
+                addr = peer.get('Address', '')
+                if addr and addr not in _LOCALHOST_ADDRS:
+                    peers.append(addr)
+        return peers
+    except Exception:
+        return []
+
+
+def check_discovery_endpoints():
+    """Return external peers/endpoints based on the active RMW, or [] if none."""
+    rmw = os.environ.get('RMW_IMPLEMENTATION', '')
+    if rmw == 'rmw_zenoh_cpp':
+        return _check_zenoh_endpoints()
+    if rmw == 'rmw_cyclonedds_cpp':
+        return _check_cyclone_peers()
+    return []
 
 
 # Create termination event
@@ -287,6 +349,23 @@ class PlayVerb(VerbExtension):
             play_options.service_requests_source = ServiceRequestsSource.SERVICE_INTROSPECTION
         else:
             play_options.service_requests_source = ServiceRequestsSource.CLIENT_INTROSPECTION
+
+        # Check if hector discovery is connected to any robot endpoints
+        endpoints = check_discovery_endpoints()
+        if endpoints:
+            print(
+                '\033[1;33mWARNING:\033[0m hector discovery is currently connected to the '
+                'following endpoint(s):'
+            )
+            for ep in endpoints:
+                print(f'  - {ep}')
+            try:
+                answer = input('Do you want to continue anyway? [y/N] ').strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                answer = ''
+            if answer not in ('y', 'yes'):
+                return print_error(
+                    'Aborting bag play. Disable discovery first or confirm with y.')
 
         # Set up signal handling for graceful termination
         signal.signal(signal.SIGTERM, signal_handler)
