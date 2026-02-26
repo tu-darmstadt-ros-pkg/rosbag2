@@ -353,19 +353,23 @@ class PlayVerb(VerbExtension):
         # Check if hector discovery is connected to any robot endpoints
         endpoints = check_discovery_endpoints()
         if endpoints:
-            print(
-                '\033[1;33mWARNING:\033[0m hector discovery is currently connected to the '
-                'following endpoint(s):'
-            )
+            print('\033[1;33mWARNING:\033[0m hector discovery is active and connected to:')
             for ep in endpoints:
                 print(f'  - {ep}')
+            print(
+                '\033[1;33mWARNING:\033[0m Playing bags with active endpoints may interfere '
+                'with the connected robot (e.g., accidentally sending commands, publishing '
+                'conflicting TF transforms, or broadcasting stale joint_states). '
+                'It is strongly recommended to disconnect first.'
+            )
+            print('To disconnect, run: \033[1mhector discovery off\033[0m\n')
             try:
                 answer = input('Do you want to continue anyway? [y/N] ').strip().lower()
             except (EOFError, KeyboardInterrupt):
                 answer = ''
             if answer not in ('y', 'yes'):
                 return print_error(
-                    'Aborting bag play. Disable discovery first or confirm with y.')
+                    'Aborting bag play. Run "hector discovery off" before retrying.')
 
         # Set up signal handling for graceful termination
         signal.signal(signal.SIGTERM, signal_handler)
